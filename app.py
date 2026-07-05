@@ -34,6 +34,7 @@ DATA_SOURCE_ID = os.getenv("DATA_SOURCE_ID")
 OCR_ENABLED = os.getenv("OCR_ENABLED", "true").lower() == "true"
 TESSERACT_CMD = os.getenv("TESSERACT_CMD")
 OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng+hin+mar")
+OCR_SCALE = float(os.getenv("OCR_SCALE", "3"))
 GENERATE_ENGLISH_HELPER = os.getenv("GENERATE_ENGLISH_HELPER", "true").lower() == "true"
 
 
@@ -185,6 +186,8 @@ Instructions:
 - For member-count or numeric questions, first identify the exact heading/category asked in the question. Do not answer with a total count if the question asks for a subsection/category count.
 - If the question asks from which date an order/decision is effective, look for both the issuance date and any sentence saying the term/effect starts from the date of issuance.
 - When multiple related numbers are retrieved, explicitly choose the number tied to the asked label and ignore unrelated totals.
+- If the question asks when an event/fest is conducted and the document lists multiple sub-events or levels, list all matching dates instead of saying unavailable.
+- Treat spelling variants like "fest", "fests", "conducted", "held", "calendar", and "schedule" as equivalent intent for event-date questions.
 - If exact wording is unavailable but related evidence exists, say "Based on the available document text..." and answer from that evidence.
 - If the answer is unavailable in the retrieved documents say:
 "I couldn't find this information in the uploaded documents."
@@ -331,6 +334,23 @@ def enrich_question_for_retrieval(question: str):
             "मुदत",
         ])
 
+    lower_question = question.lower()
+    if "aktu" in lower_question and "fest" in lower_question:
+        hints.extend([
+            "AKTU Fests",
+            "AKTU Fest",
+            "Sports Zonal Level",
+            "Sports State Level",
+            "LMT Fest Zonal Level",
+            "LMT Fest State Level",
+            "Arts Cultural Zonal Level",
+            "Arts Cultural State Level",
+            "academic calendar",
+            "event schedule",
+            "conducted",
+            "held",
+        ])
+
     if not hints:
         return question
 
@@ -450,6 +470,28 @@ def correct_answer_from_evidence(question: str):
                 "त्याच दिनांकापासून प्रभावी आहे."
             )
 
+    lower_question = question.lower()
+    if "aktu" in lower_question and "fest" in lower_question:
+        for document in documents:
+            text = document["text"]
+            if "AKTU Fests" not in text and "AKTU Fest" not in text:
+                continue
+
+            event_matches = re.findall(
+                r"((?:Sports|LMT Fest|Arts\s*&?\s*Cultural)\s*"
+                r"\((?:Zonal|State)\s+Level\)\s*:\s*"
+                r"[A-Za-z]{3,9}\.?\s+\d{1,2}-\d{1,2},\s+\d{4})",
+                text,
+                flags=re.IGNORECASE,
+            )
+
+            if event_matches:
+                unique_events = list(dict.fromkeys(event_matches))
+                return (
+                    "AKTU Fests are scheduled as follows:\n- "
+                    + "\n- ".join(unique_events)
+                )
+
     return None
 
 
@@ -540,7 +582,7 @@ def ocr_pdf_pages(pdf_path: str, pages_to_ocr: set[int] | None = None):
                 if pages_to_ocr is not None and page_index not in pages_to_ocr:
                     continue
 
-                pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                pixmap = page.get_pixmap(matrix=fitz.Matrix(OCR_SCALE, OCR_SCALE), alpha=False)
                 image = Image.open(io.BytesIO(pixmap.tobytes("png")))
                 text = pytesseract.image_to_string(
                     image,
@@ -650,7 +692,7 @@ def build_processed_markdown(
         "",
         "## Retrieval Keywords",
         "",
-        "English: hostel fee, security money, college fee, university fee, admission, result, selected candidates, document information",
+        "English: hostel fee, security money, college fee, university fee, admission, result, selected candidates, document information, AKTU Fests, academic calendar, sports zonal level, sports state level, LMT Fest, arts cultural fest",
         "Hindi: छात्रावास शुल्क, फीस, सुरक्षा राशि, प्रवेश, परिणाम, चयनित उम्मीदवार, दस्तावेज जानकारी",
         "Marathi: वसतिगृह शुल्क, फी, सुरक्षा रक्कम, प्रवेश, निकाल, निवडलेले उमेदवार, दस्तऐवज माहिती",
         "",
