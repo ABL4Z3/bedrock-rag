@@ -17,6 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from PIL import Image
+from pytesseract import TesseractNotFoundError
 
 
 # ----------------------------------------------------
@@ -528,29 +529,34 @@ def ocr_pdf_pages(pdf_path: str, pages_to_ocr: set[int] | None = None):
     if not OCR_ENABLED:
         return []
 
-    if TESSERACT_CMD:
+    if TESSERACT_CMD and os.path.exists(TESSERACT_CMD):
         pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
 
     pages = []
 
-    with fitz.open(pdf_path) as document:
-        for page_index, page in enumerate(document, start=1):
-            if pages_to_ocr is not None and page_index not in pages_to_ocr:
-                continue
+    try:
+        with fitz.open(pdf_path) as document:
+            for page_index, page in enumerate(document, start=1):
+                if pages_to_ocr is not None and page_index not in pages_to_ocr:
+                    continue
 
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-            image = Image.open(io.BytesIO(pixmap.tobytes("png")))
-            text = pytesseract.image_to_string(
-                image,
-                lang=OCR_LANGUAGES,
-            ).strip()
+                pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                image = Image.open(io.BytesIO(pixmap.tobytes("png")))
+                text = pytesseract.image_to_string(
+                    image,
+                    lang=OCR_LANGUAGES,
+                ).strip()
 
-            if text:
-                pages.append(PageText(
-                    page=page_index,
-                    text=text,
-                    source=f"tesseract:{OCR_LANGUAGES}",
-                ))
+                if text:
+                    pages.append(PageText(
+                        page=page_index,
+                        text=text,
+                        source=f"tesseract:{OCR_LANGUAGES}",
+                    ))
+
+    except TesseractNotFoundError:
+        logger.warning("Tesseract is not installed or not available on PATH; skipping OCR")
+        return []
 
     return pages
 
