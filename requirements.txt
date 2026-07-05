@@ -5,3 +5,7 @@ python-dotenv
 python-multipart
 pydantic
 botocore
+pymupdf
+pdfplumber
+pytesseract
+pillow
