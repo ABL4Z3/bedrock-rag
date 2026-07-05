@@ -151,6 +151,31 @@ def health():
     }
 
 
+@app.get("/ocr/status")
+def ocr_status():
+    if TESSERACT_CMD and os.path.exists(TESSERACT_CMD):
+        pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
+
+    try:
+        return {
+            "success": True,
+            "ocr_enabled": OCR_ENABLED,
+            "tesseract_cmd": pytesseract.pytesseract.tesseract_cmd,
+            "version": str(pytesseract.get_tesseract_version()),
+            "languages": pytesseract.get_languages(config=""),
+            "requested_languages": OCR_LANGUAGES,
+            "ocr_scale": OCR_SCALE,
+        }
+    except TesseractNotFoundError as exc:
+        return {
+            "success": False,
+            "ocr_enabled": OCR_ENABLED,
+            "tesseract_cmd": pytesseract.pytesseract.tesseract_cmd,
+            "requested_languages": OCR_LANGUAGES,
+            "error": str(exc),
+        }
+
+
 # ----------------------------------------------------
 # Ask Bedrock
 # ----------------------------------------------------
