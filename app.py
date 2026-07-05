@@ -17,7 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from PIL import Image
-from pytesseract import TesseractNotFoundError
+from pytesseract import TesseractError, TesseractNotFoundError
 
 
 # ----------------------------------------------------
@@ -569,14 +569,49 @@ def extract_pdf_tables(pdf_path: str):
 
 def ocr_pdf_pages(pdf_path: str, pages_to_ocr: set[int] | None = None):
     if not OCR_ENABLED:
-        return []
+        return [], "OCR is disabled."
 
     if TESSERACT_CMD and os.path.exists(TESSERACT_CMD):
         pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
 
     pages = []
+    warnings = []
 
     try:
+        pytesseract.get_tesseract_version()
+        available_languages = set(pytesseract.get_languages(config=""))
+        requested_languages = OCR_LANGUAGES.split("+")
+        missing_languages = [
+            language
+            for language in requested_languages
+            if language not in available_languages
+        ]
+
+        effective_languages = OCR_LANGUAGES
+
+        if missing_languages:
+            fallback_languages = [
+                language
+                for language in requested_languages
+                if language in available_languages
+            ]
+
+            if not fallback_languages and "eng" in available_languages:
+                fallback_languages = ["eng"]
+
+            if not fallback_languages:
+                return [], (
+                    "Tesseract is installed, but none of the requested OCR languages "
+                    f"are available. Requested: {OCR_LANGUAGES}. "
+                    f"Available: {', '.join(sorted(available_languages))}."
+                )
+
+            effective_languages = "+".join(fallback_languages)
+            warnings.append(
+                "Missing OCR language packs: "
+                f"{', '.join(missing_languages)}. Used: {effective_languages}."
+            )
+
         with fitz.open(pdf_path) as document:
             for page_index, page in enumerate(document, start=1):
                 if pages_to_ocr is not None and page_index not in pages_to_ocr:
@@ -586,21 +621,32 @@ def ocr_pdf_pages(pdf_path: str, pages_to_ocr: set[int] | None = None):
                 image = Image.open(io.BytesIO(pixmap.tobytes("png")))
                 text = pytesseract.image_to_string(
                     image,
-                    lang=OCR_LANGUAGES,
+                    lang=effective_languages,
                 ).strip()
 
                 if text:
                     pages.append(PageText(
                         page=page_index,
                         text=text,
-                        source=f"tesseract:{OCR_LANGUAGES}",
+                        source=f"tesseract:{effective_languages}",
                     ))
 
     except TesseractNotFoundError:
-        logger.warning("Tesseract is not installed or not available on PATH; skipping OCR")
-        return []
+        warning = "Tesseract is not installed or not available on PATH."
+        logger.warning(warning)
+        return [], warning
 
-    return pages
+    except TesseractError as exc:
+        warning = f"Tesseract OCR failed: {exc}"
+        logger.exception(warning)
+        return [], warning
+
+    if pages_to_ocr and not pages:
+        warnings.append(
+            "OCR ran, but produced no readable text for the pages that needed OCR."
+        )
+
+    return pages, " ".join(warnings) if warnings else None
 
 
 def find_pages_needing_ocr(pdf_path: str, extracted_pages: list[PageText]):
@@ -744,7 +790,7 @@ def preprocess_pdf_for_retrieval(pdf_path: str, original_filename: str, processe
     extracted_pages = extract_pdf_text(pdf_path)
     tables = extract_pdf_tables(pdf_path)
     pages_needing_ocr = find_pages_needing_ocr(pdf_path, extracted_pages)
-    ocr_pages = ocr_pdf_pages(pdf_path, pages_needing_ocr)
+    ocr_pages, ocr_warning = ocr_pdf_pages(pdf_path, pages_needing_ocr)
     combined_pages = sorted(
         extracted_pages + ocr_pages,
         key=lambda page_text: (page_text.page, page_text.source),
@@ -768,7 +814,11 @@ def preprocess_pdf_for_retrieval(pdf_path: str, original_filename: str, processe
         "processed_file": processed_path,
         "text_pages": len(extracted_pages),
         "ocr_pages": len(ocr_pages),
+        "pages_needing_ocr": len(pages_needing_ocr),
         "tables": len(tables),
+        "has_content": bool(combined_pages or tables),
+        "processed_chars": len(markdown),
+        "ocr_warning": ocr_warning,
         "ocr_enabled": OCR_ENABLED,
         "english_helper_enabled": GENERATE_ENGLISH_HELPER,
     }
@@ -941,6 +991,19 @@ async def upload(file: UploadFile = File(...)):
                 file.filename,
                 processed_path,
             )
+
+            if not preprocessing["has_content"]:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "message": "PDF uploaded, but no readable text or tables could be extracted.",
+                        "preprocessing": preprocessing,
+                        "fix": (
+                            "Confirm Railway installed Tesseract and the required language packs, "
+                            "then redeploy and upload the PDF again."
+                        ),
+                    },
+                )
 
             files_to_upload.append({
                 "local_path": processed_path,
