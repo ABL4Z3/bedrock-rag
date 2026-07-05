@@ -450,6 +450,54 @@ def load_s3_text_documents():
     return documents
 
 
+def retrieve_evidence_text(query: str, number_of_results: int = 12):
+    if not KNOWLEDGE_BASE_ID:
+        return []
+
+    response = bedrock_runtime.retrieve(
+        knowledgeBaseId=KNOWLEDGE_BASE_ID,
+        retrievalQuery={
+            "text": query,
+        },
+        retrievalConfiguration={
+            "vectorSearchConfiguration": {
+                "numberOfResults": number_of_results,
+            },
+        },
+    )
+
+    return [
+        result.get("content", {}).get("text", "")
+        for result in response.get("retrievalResults", [])
+        if result.get("content", {}).get("text")
+    ]
+
+
+def extract_aktu_fest_dates(text: str):
+    event_matches = re.findall(
+        r"((?:Sports|LMT\s+Fest|Arts\s*&?\s*Cultural)\s*"
+        r"\((?:Zonal|State)\s+Level\)\s*:\s*"
+        r"[A-Za-z]{3,9}\.?\s+\d{1,2}\s*[-–]\s*\d{1,2},\s+\d{4})",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    return list(dict.fromkeys(
+        " ".join(event.split())
+        for event in event_matches
+    ))
+
+
+def format_aktu_fest_answer(events: list[str]):
+    if not events:
+        return None
+
+    return (
+        "AKTU Fests are conducted on these dates:\n- "
+        + "\n- ".join(events)
+    )
+
+
 def correct_answer_from_evidence(question: str):
     try:
         documents = load_s3_text_documents()
@@ -497,25 +545,30 @@ def correct_answer_from_evidence(question: str):
 
     lower_question = question.lower()
     if "aktu" in lower_question and "fest" in lower_question:
+        all_events = []
+
         for document in documents:
             text = document["text"]
-            if "AKTU Fests" not in text and "AKTU Fest" not in text:
+            if "fest" not in text.lower():
                 continue
 
-            event_matches = re.findall(
-                r"((?:Sports|LMT Fest|Arts\s*&?\s*Cultural)\s*"
-                r"\((?:Zonal|State)\s+Level\)\s*:\s*"
-                r"[A-Za-z]{3,9}\.?\s+\d{1,2}-\d{1,2},\s+\d{4})",
-                text,
-                flags=re.IGNORECASE,
-            )
+            all_events.extend(extract_aktu_fest_dates(text))
 
-            if event_matches:
-                unique_events = list(dict.fromkeys(event_matches))
-                return (
-                    "AKTU Fests are scheduled as follows:\n- "
-                    + "\n- ".join(unique_events)
-                )
+        if all_events:
+            return format_aktu_fest_answer(list(dict.fromkeys(all_events)))
+
+        try:
+            retrieved_texts = retrieve_evidence_text(
+                "AKTU Fests LMT Fest Sports Zonal Level Sports State Level Arts Cultural Zonal Level Arts Cultural State Level"
+            )
+            for text in retrieved_texts:
+                all_events.extend(extract_aktu_fest_dates(text))
+
+            if all_events:
+                return format_aktu_fest_answer(list(dict.fromkeys(all_events)))
+
+        except Exception:
+            logger.exception("AKTU fest evidence retrieval failed")
 
     return None
 
